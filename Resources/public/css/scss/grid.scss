@@ -283,6 +283,12 @@
         text-align: center;
     }
 
+    // Remote mode (DataGridOptions.source): the rows on screen while the next page is on its way.
+    &--fetching tbody {
+        opacity: 0.55;
+        transition: opacity 0.15s ease-in;
+    }
+
     // While the grid is waiting for its first server response, reserve enough height for the
     // overlay so it has a visible area to cover (the table body is still empty at this point).
     &--loading {

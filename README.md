@@ -79,7 +79,8 @@ aaxis_tools.compile_typescript_on_assets_build_listener:
 ```
 
 ### Reusable DataGrid + grid preferences
-A self-contained front-end **DataGrid** widget (client-side sorting/filtering/paging, per-column
+A self-contained front-end **DataGrid** widget (client-side sorting/filtering/paging — or, with
+the `source` option, one page at a time from the server for very long lists — per-column
 show/hide and reorder) plus companion **dialog** and **record-form-modal** widgets, in
 `Resources/js-src/app/widgets`. Their styles live in `Resources/public/css/scss/grid.scss` and their
 strings under the `aaxis.common.grid.*` translations. Consuming bundles import them as

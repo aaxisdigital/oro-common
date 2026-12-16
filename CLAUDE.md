@@ -129,6 +129,22 @@ independent of each other. **When something is needed by two or more Aaxis bundl
     `renderHead()` now repaints the sort caret and the active funnels itself (they were only set on
     clicks, so a restored state — or a head re-render — showed none); both indicator updates look
     in `$thead`, which exists before the table is attached.
+  - `DataGridOptions.source(query) → Promise<{rows, total, page?}>` (2026-12-16) is the REMOTE
+    mode, for lists too long to ship whole (first consumer: Ontology's Data View, 264k records):
+    the grid asks for ONE page — on mount, on every sort / filter / page / page-size change
+    (`refresh()`), when saved preferences change the page size, and on the public `reload()`
+    (a Refresh button; resolves once shown) — and the server sorts, filters and counts. The
+    `GridQuery` is `{page, pageSize, sort: {key, dir}|null, filters: [{key, operator, value,
+    dateMode?, jsonPath?, range?}]}`; a datetime filter's `range` is the UTC interval
+    `[start, end)` of the LOCAL minute (or day in date mode) the user typed — the client
+    matcher's own semantics, so the server needs no time zone (null = unparseable, no row
+    matches). Only the LATEST request's answer is shown (`requestSeq`); a rejection keeps the
+    rows on screen (the consumer flashes); an answer with no rows but a total past the current
+    page re-asks for the last page; `page` in the answer moves the pager. While a request runs
+    the root has `aaxis-grid--fetching` (body dimmed) + `aria-busy`; the overlay still covers
+    only the first load. `setRows()` / `rows` are not used in this mode, and `setFilter()`
+    may be called BEFORE `mount()` (the first request carries it — the indicators wait for the
+    head).
   - **Long grids scroll internally, never the page**: the table lives in `.aaxis-grid__scroll`
     (`fitScrollHeight()` caps it with a max-height measured top-edge → viewport bottom, refit on
     window resize and from `updatePager()` since the pager sits ABOVE the table and shifts it when

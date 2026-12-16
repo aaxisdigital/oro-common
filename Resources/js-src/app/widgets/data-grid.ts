@@ -98,6 +98,52 @@ export interface DataGridOptions {
      * column type does not offer are ignored.
      */
     urlState?: boolean;
+    /**
+     * REMOTE mode: the grid asks for ONE page at a time and the server sorts, filters and counts
+     * (for lists too long to ship whole). Called on mount, on every sort / filter / page / page
+     * size change and on {@see DataGrid.reload}; only the latest answer is shown. `rows` and
+     * {@see DataGrid.setRows} are not used then. A rejection keeps the rows already shown (the
+     * consumer reports the error).
+     */
+    source?: (query: GridQuery) => Promise<GridPage>;
+}
+
+/** One filter of a {@see GridQuery}, as the filter popover set it. */
+export interface GridQueryFilter {
+    key: string;
+    operator: string;
+    value: string;
+    /** datetime columns: 'date' compares calendar days, otherwise minutes. */
+    dateMode?: 'date' | 'datetime';
+    /** json columns: the dot path inside the value. */
+    jsonPath?: string;
+    /**
+     * datetime columns (every operator but not_empty): the filter's minute — or day, in date
+     * mode — as the half-open UTC interval [start, end), ISO 8601. Worked out in the BROWSER's
+     * time zone, where the user typed it: equals = inside, after = at or past `end`, before =
+     * before `start`. Null when the value does not parse (no row matches, as on the client).
+     */
+    range?: {start: string; end: string} | null;
+}
+
+/** What a remote {@see DataGridOptions.source} is asked for. */
+export interface GridQuery {
+    /** 1-based. */
+    page: number;
+    pageSize: number;
+    /** Null = the server's default order. */
+    sort: {key: string; dir: 'asc' | 'desc'} | null;
+    filters: GridQueryFilter[];
+}
+
+/** A remote {@see DataGridOptions.source}'s answer. */
+export interface GridPage {
+    /** The rows of the page, in order. */
+    rows: any[];
+    /** How many rows match the filters, over all pages. */
+    total: number;
+    /** The page actually served, when the server moved the one asked (e.g. past the end). */
+    page?: number;
 }
 
 /** URL parameter of the sort ({@see DataGridOptions.urlState}). */
@@ -117,7 +163,7 @@ interface ColumnFilter {
  *
  * Each filterable column header shows a funnel icon (greyed when no filter is set, dark when
  * active). Clicking it opens a popover with a type-aware operator and value control. Sorting and
- * filtering happen client-side.
+ * filtering happen client-side — or on the server, page by page, with {@see DataGridOptions.source}.
  */
 export default class DataGrid {
     private readonly columns: GridColumn[];
@@ -141,6 +187,12 @@ export default class DataGrid {
     private readonly gridKey?: string;
     private readonly preferencesUrl?: string;
     private readonly urlState: boolean;
+    /** Remote mode ({@see DataGridOptions.source}): `rows` is then the page on screen. */
+    private readonly source?: (query: GridQuery) => Promise<GridPage>;
+    /** Remote mode: the rows matching the filters, over all pages. */
+    private remoteTotal = 0;
+    /** Remote mode: numbers the page requests, so a late answer never replaces a newer one. */
+    private requestSeq = 0;
 
     private readonly pageSizeOptions: number[];
     private pageSize: number;
@@ -175,6 +227,7 @@ export default class DataGrid {
         this.gridKey = options.gridKey;
         this.preferencesUrl = options.preferencesUrl;
         this.urlState = options.urlState === true;
+        this.source = options.source;
         this.columnOrder = this.columns.map(col => col.key);
         this.columns.forEach(col => {
             if (col.hidden) {
@@ -339,6 +392,9 @@ export default class DataGrid {
         this.renderBody();
         this.updateOverlay();
         this.loadPreferences();
+        if (this.source) {
+            void this.fetchPage();
+        }
         return this;
     }
 
@@ -433,17 +489,133 @@ export default class DataGrid {
     private onPageSizeChange(event: any): void {
         this.pageSize = Number($(event.currentTarget).val()) || 25;
         this.currentPage = 1;
-        this.renderBody();
+        this.refresh();
         this.savePreferences();
     }
 
     /** Navigates to a 1-based page number, clamped to the available range. */
     private goToPage(page: number): void {
-        const totalPages = Math.max(1, Math.ceil(this.filteredSortedRows().length / this.pageSize));
-        this.currentPage = Math.min(Math.max(1, page), totalPages);
-        this.renderBody();
+        const total = this.source ? this.remoteTotal : this.filteredSortedRows().length;
+        const totalPages = Math.max(1, Math.ceil(total / this.pageSize));
+        const target = Math.min(Math.max(1, page), totalPages);
+        if (this.source && target === this.currentPage) {
+            // Nothing to fetch — just put the page number back (a typed one may differ).
+            this.renderBody();
+            return;
+        }
+        this.currentPage = target;
+        this.refresh();
     }
 
+    /** After a sort / filter / page change: re-render the rows, or ask the server for them. */
+    private refresh(): void {
+        if (this.source) {
+            void this.fetchPage();
+        } else {
+            this.renderBody();
+        }
+    }
+
+    /**
+     * Remote mode: asks the server for the current page again (a Refresh button). Resolves once
+     * that answer is shown — or dropped for a newer request. Client mode: nothing to do.
+     */
+    reload(): Promise<void> {
+        return this.fetchPage();
+    }
+
+    /** Remote mode: requests the current page and shows it, unless a newer request went out meanwhile. */
+    private fetchPage(): Promise<void> {
+        if (!this.source || !this.$root) {
+            return Promise.resolve();
+        }
+        const seq = ++this.requestSeq;
+        const current = (): boolean => seq === this.requestSeq && this.$root !== null;
+        this.$root.addClass('aaxis-grid--fetching').attr('aria-busy', 'true');
+        let again = false;
+
+        return this.source(this.currentQuery()).then(result => {
+            if (!current()) {
+                return;
+            }
+            this.rows = Array.isArray(result?.rows) ? result.rows : [];
+            this.remoteTotal = Math.max(0, Number(result?.total) || 0);
+            if (typeof result?.page === 'number' && result.page >= 1) {
+                this.currentPage = Math.floor(result.page);
+            }
+            const lastPage = Math.max(1, Math.ceil(this.remoteTotal / this.pageSize));
+            // Asked past the end (rows were removed meanwhile): show the last page instead.
+            again = this.rows.length === 0 && this.remoteTotal > 0 && this.currentPage > lastPage;
+            if (again) {
+                this.currentPage = lastPage;
+            }
+        }, () => {
+            // The consumer reports the failure; the grid keeps what it showed.
+        }).then(() => {
+            if (!current()) {
+                return undefined;
+            }
+            if (again) {
+                return this.fetchPage();
+            }
+            this.loaded = true;
+            this.$root.removeClass('aaxis-grid--fetching').removeAttr('aria-busy');
+            this.renderBody();
+            this.updateOverlay();
+
+            return undefined;
+        });
+    }
+
+    /** Remote mode: the request for the page on screen ({@see GridQuery}). */
+    private currentQuery(): GridQuery {
+        const filters: GridQueryFilter[] = [];
+        Object.keys(this.filters).forEach(key => {
+            const col = this.columns.find(c => c.key === key);
+            if (!col) {
+                return;
+            }
+            const f = this.filters[key];
+            const filter: GridQueryFilter = {key, operator: f.operator, value: String(f.value ?? '')};
+            if (f.dateMode) {
+                filter.dateMode = f.dateMode;
+            }
+            if (f.jsonPath) {
+                filter.jsonPath = f.jsonPath;
+            }
+            if (col.type === 'datetime' && f.operator !== 'not_empty') {
+                filter.range = this.timeRange(f.value, f.dateMode);
+            }
+            filters.push(filter);
+        });
+
+        return {
+            page: this.currentPage,
+            pageSize: this.pageSize,
+            sort: this.sortKey ? {key: this.sortKey, dir: this.sortDir} : null,
+            filters
+        };
+    }
+
+    /**
+     * The local minute (or day, in date mode) a datetime filter value names, as a UTC interval —
+     * exactly the values {@see matchDateTime} would count as "equal".
+     */
+    private timeRange(value: any, mode?: 'date' | 'datetime'): {start: string; end: string} | null {
+        const time = this.toTime(value, mode);
+        if (time === null) {
+            return null;
+        }
+        const start = new Date(time);
+        const end = mode === 'date'
+            // The next local midnight (a DST day is not 24h long).
+            ? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+            : new Date(time + 60_000);
+
+        return {start: start.toISOString(), end: end.toISOString()};
+    }
+
+    /** Client mode: the full row set, filtered/sorted/paged here. Remote mode does not use it. */
     setRows(rows: any[]): void {
         this.rows = rows || [];
         this.loaded = true;
@@ -524,11 +696,14 @@ export default class DataGrid {
         }
         this.updateSortIndicators();
         this.currentPage = 1;
-        this.renderBody();
+        this.refresh();
         this.syncUrlState();
     }
 
     private updateSortIndicators(): void {
+        if (!this.$thead) {
+            return; // not mounted yet (a filter or sort set before mount)
+        }
         this.$thead.find('th[data-sort-key]').each((_i: number, el: any) => {
             const $th = $(el);
             const isActive = $th.attr('data-sort-key') === this.sortKey;
@@ -542,6 +717,9 @@ export default class DataGrid {
     }
 
     private updateFilterIndicators(): void {
+        if (!this.$thead) {
+            return;
+        }
         this.$thead.find('[data-role="filter-btn"]').each((_i: number, el: any) => {
             const $btn = $(el);
             const key = String($btn.attr('data-col'));
@@ -767,7 +945,7 @@ export default class DataGrid {
         this.updateFilterIndicators();
         this.closeFilter();
         this.currentPage = 1;
-        this.renderBody();
+        this.refresh();
         this.syncUrlState();
     }
 
@@ -794,7 +972,7 @@ export default class DataGrid {
         this.closeColumnSettings();
         this.updateFilterIndicators();
         this.currentPage = 1;
-        this.renderBody();
+        this.refresh();
         this.syncUrlState();
     }
 
@@ -803,7 +981,7 @@ export default class DataGrid {
         this.updateFilterIndicators();
         this.closeFilter();
         this.currentPage = 1;
-        this.renderBody();
+        this.refresh();
         this.syncUrlState();
     }
 
@@ -972,8 +1150,9 @@ export default class DataGrid {
             return;
         }
 
-        const all = this.filteredSortedRows();
-        const total = all.length;
+        // Remote mode: `rows` already IS the page, and the server counted the rest.
+        const all = this.source ? null : this.filteredSortedRows();
+        const total = all ? all.length : this.remoteTotal;
         const span = this.visibleColumns().length + (this.actions.length ? 1 : 0);
 
         if (total === 0) {
@@ -992,7 +1171,7 @@ export default class DataGrid {
             this.currentPage = 1;
         }
         const start = (this.currentPage - 1) * this.pageSize;
-        const pageRows = all.slice(start, start + this.pageSize);
+        const pageRows = all ? all.slice(start, start + this.pageSize) : this.rows;
 
         pageRows.forEach(row => this.$tbody.append(this.renderRow(row)));
         this.updatePager(total, start + 1, start + pageRows.length);
@@ -1127,12 +1306,20 @@ export default class DataGrid {
                 (state.hidden || []).forEach(key => {
                     this.hiddenColumns[key] = true;
                 });
-                if (state.pageSize && this.pageSizeOptions.includes(state.pageSize)) {
-                    this.pageSize = state.pageSize;
+                const pageSizeChanged = !!state.pageSize && state.pageSize !== this.pageSize
+                    && this.pageSizeOptions.includes(state.pageSize);
+                if (pageSizeChanged) {
+                    this.pageSize = state.pageSize!;
                     this.$pager.find('[data-role="page-size"]').val(String(this.pageSize));
                 }
                 this.renderHead();
-                this.renderBody();
+                if (this.source && pageSizeChanged) {
+                    // The page on screen was cut at the old size.
+                    this.currentPage = 1;
+                    void this.fetchPage();
+                } else {
+                    this.renderBody();
+                }
             })
             .catch(() => { /* preferences are best-effort */ });
     }
