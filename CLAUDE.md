@@ -128,7 +128,9 @@ independent of each other. **When something is needed by two or more Aaxis bundl
     `[type=checkbox]:disabled {opacity: .5}`, and the cells' `td input {width: 100% !important}`
     skips checkboxes — it stretched the box over the dialog's width, invisibly covering the row's
     trash (and, disabled, showing as a bar). The label is `position: relative` (ontology's
-    `.aaxis-flow-editor__switch` too): it must be the box's containing block, or a switch at the
+    `.aaxis-flow-editor__switch` too — so a switch that its own class places ABSOLUTELY must
+    out-rank it with two classes, like ontology's `.aaxis-dwl-input .aaxis-dwl-input__switch`;
+    with one class the later rule won and the switch fell below its input): it must be the box's containing block, or a switch at the
     bottom of a scrolled list placed its box ~2000px down against the dialog, and the click's
     focus scrolled the overflow-hidden dialog there — the popup went blank. First consumer:
     Ontology's internal-entity attribute list (mirrors the Oro entity, refreshed from it).
