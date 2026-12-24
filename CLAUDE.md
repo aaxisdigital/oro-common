@@ -58,6 +58,16 @@ independent of each other. **When something is needed by two or more Aaxis bundl
   - `RecordFormModal` shows a **busy spinner inside the submit button** while `onSubmit` is in
     flight (`.aaxis-rfm__submit-spinner`, same treatment as the flow editor's save/debug buttons),
     so every consumer — Systems, Entities, … — gets the feedback without opting in.
+  - WAITING (2026-12-23): `busy(message | null)` veils the form (`.aaxis-rfm__busy`: spinner +
+    the message, default `aaxis.common.grid.loading`; `aria-busy` on the form) while it waits for
+    the server — Submit is blocked (`isBusy()`), the actions row sits ABOVE the veil so Cancel /
+    ✕ / Escape still close. `rebuild(fields, values?)` is the public `rebuildFields` (no-op once
+    closed — so is every late `busy`/rebuild), so a form can OPEN AT ONCE and fill in when its
+    data arrives instead of opening late with no feedback. `FieldChangeApi` carries both
+    `busy(message|null)` and `showError(message)`; `showError('')` clears the box. The error box
+    (`.aaxis-rfm__alert`) sits ABOVE THE BUTTONS since then — at the top of a long form a refused
+    save looked silent. `DataGrid.setFetching(bool)` (client mode) dims the body like a remote
+    fetch, and `aaxis-grid--fetching` now also runs a 3px bar along the grid's top.
   - `RecordFormModal` top-level fields stack one-per-line by default. To put several on one line,
     give them the same `row: '<id>'` and a `width: '<n>%'` (the number is the flex ratio, e.g.
     45/45/10). `collection` fields can't share a row. CSS: `.aaxis-rfm__row` in `grid.scss`.
@@ -95,6 +105,39 @@ independent of each other. **When something is needed by two or more Aaxis bundl
     above, the collection title and its add-row button stay in view; on a window too short even
     for that, the collection keeps 180px and the body scrolls as before. Ignored inside a
     `tabGroup`. Adding a row scrolls it into view.
+  - A `collection` can be `readonly: true` (2026-12-23): rows are SHOWN, not edited — each cell
+    is text (a select's option label, a switch a check mark / dash) over a HIDDEN CARRIER
+    (`<input type=hidden data-field>`, a hidden checkbox for a switch) so `collectCollection`
+    and submit read it like any control; no add-row button; rows can still be removed. And
+    `reload: {label, load(rows)}` adds a refresh button (`data-role="reload-rows"`, in
+    `.aaxis-rfm__collection-tools` beside add-row, alone when readonly): `load` gets the current
+    rows and resolves the rows to show instead; the button is disabled + spinning meanwhile, a
+    rejection leaves the rows. `FieldChangeApi.rebuildFields(fields, values?)` takes values that
+    replace collected ones on the way (e.g. a collection's rows). A readonly collection carries
+    `aaxis-rfm__collection--readonly` (its value cells tinted like disabled controls) and a
+    collection's `hint` shows under its title. `load` may resolve `ReloadResult {rows, message}`:
+    the message shows beside the button (`data-role="reload-status"`, aria-live); a rejection's
+    message shows there in red. `rowClass(row)` adds classes per row — oro-common styles
+    `aaxis-rfm__collection-row--new` light green (over the readonly tint). Per sub-field:
+    `editable: true` keeps that column a real control in a readonly collection (e.g. an Enabled
+    switch); `disabledWhen(row)` disables that row's control (still collected); a boolean's
+    `dimsRow: true` mutes its row while off (`aaxis-rfm__collection-row--off`: grey text, the
+    readonly text struck through; a delegated change handler on `[data-dims-row]` follows the
+    switch). A disabled switch reads as disabled (half opacity, not-allowed cursor). ⚠️ A switch's real
+    checkbox is absolute + invisible: it is typed (`input[type="checkbox"]`) to out-rank Oro's
+    `[type=checkbox]:disabled {opacity: .5}`, and the cells' `td input {width: 100% !important}`
+    skips checkboxes — it stretched the box over the dialog's width, invisibly covering the row's
+    trash (and, disabled, showing as a bar). The label is `position: relative` (ontology's
+    `.aaxis-flow-editor__switch` too): it must be the box's containing block, or a switch at the
+    bottom of a scrolled list placed its box ~2000px down against the dialog, and the click's
+    focus scrolled the overflow-hidden dialog there — the popup went blank. First consumer:
+    Ontology's internal-entity attribute list (mirrors the Oro entity, refreshed from it).
+  - A DISABLED Select2 combo looks disabled (`.select2-container-disabled .select2-choice`:
+    `#e9ecef`, muted text, not-allowed cursor, faded arrow — in both the record form and
+    `.aaxis-dialog`): Oro's own rule is scoped to `.select2.select2-container-disabled`, a class
+    these containers do not carry, so a disabled Storage combo used to look editable. Select2's
+    clear "x" (`.select2-search-choice-close`, a fixed `top: 6px` for Oro's 32px combo) is centred
+    in the 36px ones.
   - The collection row's delete is a bare glyph (`.aaxis-rfm__row-remove`, no `btn` box), and like
     every icon button it drops Oro's mouse-click focus ring (`:focus:not(:focus-visible)`).
   - `GridAction` renders either an `icon` (Font-Awesome class) **or** a `badge` — a short text pill

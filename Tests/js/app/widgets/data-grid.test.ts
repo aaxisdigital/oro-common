@@ -742,3 +742,19 @@ describe('DataGrid dispose', () => {
         expect(() => new DataGrid({columns}).dispose()).not.toThrow();
     });
 });
+
+describe('DataGrid setFetching (client mode)', () => {
+    it('marks the grid as reading again until told otherwise, and is safe before mount', () => {
+        const {grid, $root} = mountGrid({columns: [{key: 'name', label: 'Name'}]}, [{name: 'a'}]);
+
+        grid.setFetching(true);
+        expect($root.hasClass('aaxis-grid--fetching')).toBe(true);
+        expect($root.attr('aria-busy')).toBe('true');
+
+        grid.setFetching(false);
+        expect($root.hasClass('aaxis-grid--fetching')).toBe(false);
+        expect($root.attr('aria-busy')).toBeUndefined();
+
+        expect(() => new DataGrid({columns: [{key: 'name', label: 'Name'}]}).setFetching(true)).not.toThrow();
+    });
+});

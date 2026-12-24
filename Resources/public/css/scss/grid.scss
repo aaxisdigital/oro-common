@@ -289,6 +289,20 @@
         transition: opacity 0.15s ease-in;
     }
 
+    // ...and a bar runs along the top of the grid, so a reload is plainly going on.
+    &--fetching::before {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: 0;
+        z-index: 31;
+        width: 30%;
+        height: 3px;
+        border-radius: 2px;
+        background: #2b6cb0;
+        animation: aaxis-grid-fetching 1.1s ease-in-out infinite;
+    }
+
     // While the grid is waiting for its first server response, reserve enough height for the
     // overlay so it has a visible area to cover (the table body is still empty at this point).
     &--loading {
@@ -626,6 +640,7 @@
     }
 
     &__form {
+        position: relative; // the busy veil's box
         display: flex;
         flex-direction: column;
         min-height: 0;
@@ -636,7 +651,7 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        margin: 16px 24px 0;
+        margin: 0 24px 12px;
         padding: 10px 14px;
         background: #fdecea;
         border: 1px solid #f5c6c2;
@@ -800,6 +815,25 @@
         }
     }
 
+    // Select2's clear "x" sits at a fixed `top: 6px` (Oro's 32px combo); centre it in ours.
+    .select2-container .select2-choice .select2-search-choice-close {
+        top: 50%;
+        margin-top: -8px;
+        line-height: 16px;
+    }
+
+    // A DISABLED combo reads like a disabled input (.form-control:disabled): Oro's own rule needs
+    // a `select2` class these containers do not carry, so without this one it looked editable.
+    .select2-container-disabled .select2-choice {
+        background-color: #e9ecef;
+        color: #69727a;
+        cursor: not-allowed;
+
+        .select2-arrow {
+            opacity: 0.45;
+        }
+    }
+
     &__field-error {
         color: #c0392b;
         font-size: 12px;
@@ -874,12 +908,19 @@
 
     // Toggle switch
     &__switch {
+        // The containing block of its hidden checkbox: without it the box was placed against the
+        // DIALOG — ~2000px down for a row at the bottom of a scrolled list — and the click's focus
+        // scrolled the (overflow: hidden) dialog to it, leaving the popup blank.
+        position: relative;
         display: inline-flex;
         align-items: center;
         cursor: pointer;
         margin: 0;
 
-        input {
+        // The real checkbox stays invisible: typed so it out-ranks Oro's `[type=checkbox]:disabled
+        // { opacity: .5 }`, which showed a DISABLED switch's (checked = filled) box as a bar.
+        input,
+        input[type="checkbox"] {
             position: absolute;
             opacity: 0;
             width: 0;
@@ -914,6 +955,11 @@
 
     &__switch input:checked + &__switch-track &__switch-thumb {
         transform: translateX(18px);
+    }
+
+    &__switch input:disabled + &__switch-track {
+        opacity: 0.5;
+        cursor: not-allowed;
     }
 
     // Collection (1:N) editor
@@ -959,9 +1005,10 @@
             margin: 0 auto;
         }
 
-        // Controls fill the full width of their cell.
+        // Controls fill the full width of their cell — not a switch's hidden checkbox: absolute,
+        // it took 100% of the DIALOG and lay invisibly over the next cells (the row's trash).
         td .form-control,
-        td input,
+        td input:not([type="checkbox"]),
         td .select2-container {
             width: 100% !important;
             box-sizing: border-box;
@@ -1042,17 +1089,100 @@
         }
     }
 
-    &__add-row {
+    &__collection-tools {
+        display: flex;
+        align-items: center;
+        gap: 8px;
         margin-top: 2px;
     }
 
+    // A `readonly` collection: its value cells are tinted like disabled controls, so the rows read
+    // as shown-not-edited (the actions cell keeps its own look: rows can still be removed).
+    &__collection--readonly &__collection-table td:not(.aaxis-rfm__collection-actions) {
+        background: #f5f7f9;
+        color: #5c6b7a;
+    }
+
+    &__collection-hint {
+        display: block;
+        margin: -4px 0 10px;
+    }
+
+    // FormField.rowClass: a row a reload brought in (light green, over the readonly tint too).
+    &__collection-table tr.aaxis-rfm__collection-row--new td:not(.aaxis-rfm__collection-actions) {
+        background: #e6f4ea;
+    }
+
+    // FormField.dimsRow: a row whose switch is off — its text muted and struck through, the
+    // switch itself left as it is.
+    &__collection-table tr.aaxis-rfm__collection-row--off td:not(.aaxis-rfm__collection-actions) {
+        color: #a3adb7;
+
+        .aaxis-rfm__readonly-text {
+            text-decoration: line-through;
+        }
+    }
+
+    &__reload-status {
+        color: #2c7a3f;
+        font-size: 12px;
+
+        &.is-error {
+            color: #c0392b;
+        }
+    }
+
+    // A `readonly` collection's cell: the value as text, ellipsized like the grid's cells.
+    &__readonly {
+        display: block;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+
+    &__readonly-check {
+        color: #2c7a3f;
+    }
+
+    &__readonly-off {
+        color: #b4bec8;
+    }
+
     &__actions {
+        position: relative;
+        z-index: 3; // above the busy veil: Cancel stays usable while the form waits
         display: flex;
         justify-content: flex-end;
         align-items: center;
         gap: 8px;
         padding: 14px 24px;
         border-top: 1px solid #eef1f4;
+        background: #fff;
+        border-radius: 0 0 8px 8px;
+    }
+
+    // busy(): the form waits for the server — a veil with a spinner and what it waits for.
+    &__busy {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        display: none;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: rgba(255, 255, 255, 0.78);
+        color: #3d4b5c;
+        font-size: 14px;
+
+        &.is-active {
+            display: flex;
+        }
+    }
+
+    &__busy-spinner {
+        font-size: 26px;
+        color: #2b6cb0;
     }
 
     // Busy spinner inside the submit button while onSubmit is in flight.
@@ -1324,6 +1454,25 @@
         }
     }
 
+    // Select2's clear "x" sits at a fixed `top: 6px` (Oro's 32px combo); centre it in ours.
+    .select2-container .select2-choice .select2-search-choice-close {
+        top: 50%;
+        margin-top: -8px;
+        line-height: 16px;
+    }
+
+    // A DISABLED combo reads like a disabled input (.form-control:disabled): Oro's own rule needs
+    // a `select2` class these containers do not carry, so without this one it looked editable.
+    .select2-container-disabled .select2-choice {
+        background-color: #e9ecef;
+        color: #69727a;
+        cursor: not-allowed;
+
+        .select2-arrow {
+            opacity: 0.45;
+        }
+    }
+
     input.form-control,
     select.form-control {
         height: 36px;
@@ -1394,4 +1543,10 @@
     color: #8a98a6;
     font-size: 12.5px;
     font-style: italic;
+}
+
+@keyframes aaxis-grid-fetching {
+    0% { left: 0; width: 10%; }
+    50% { left: 35%; width: 40%; }
+    100% { left: 90%; width: 10%; }
 }

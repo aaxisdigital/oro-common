@@ -517,6 +517,22 @@ export default class DataGrid {
     }
 
     /**
+     * Client mode: tells the grid its rows are being read again (e.g. after a save) — the body
+     * dims and a bar runs along the top until `false`, as while a remote page is on its way.
+     */
+    setFetching(fetching: boolean): void {
+        if (!this.$root) {
+            return;
+        }
+        this.$root.toggleClass('aaxis-grid--fetching', fetching);
+        if (fetching) {
+            this.$root.attr('aria-busy', 'true');
+        } else {
+            this.$root.removeAttr('aria-busy');
+        }
+    }
+
+    /**
      * Remote mode: asks the server for the current page again (a Refresh button). Resolves once
      * that answer is shown — or dropped for a newer request. Client mode: nothing to do.
      */

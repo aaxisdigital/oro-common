@@ -44,7 +44,8 @@ export interface FormField {
     placeholder?: string;
     /**
      * Muted helper line rendered under the control (e.g. "a value is stored — leave empty to keep
-     * it"). A 'boolean' shows it to the RIGHT of its switch instead, on the switch's line.
+     * it"). A 'boolean' shows it to the RIGHT of its switch instead, on the switch's line; a
+     * 'collection' under its title.
      */
     hint?: string;
     /**
@@ -80,6 +81,39 @@ export interface FormField {
     /** For 'collection': empty hint. */
     emptyText?: string;
     /**
+     * For 'collection': the rows are SHOWN, not edited — each cell reads as plain text (a select
+     * its option's label, a switch a check mark) over a hidden carrier that still submits the
+     * value — and there is no add-row button. Rows can still be removed.
+     */
+    readonly?: boolean;
+    /**
+     * For 'collection': a reload button beside the add-row button (alone when `readonly`).
+     * `load(rows)` gets the rows as they stand and resolves the rows to show instead — or
+     * `{rows, message}`, the message then shown beside the button; the button spins meanwhile.
+     * A rejection leaves the rows untouched and shows the error's message there (if it has one).
+     */
+    reload?: {label: string; load: (rows: Array<Record<string, any>>) => Promise<Array<Record<string, any>> | ReloadResult>};
+    /**
+     * For 'collection': extra class(es) for a row, from its values — e.g.
+     * `aaxis-rfm__collection-row--new` (a light green row) for rows a reload brought in.
+     */
+    rowClass?: (row: Record<string, any>) => string | null | undefined;
+    /**
+     * As a sub-field of a `readonly` collection: the column keeps its control (e.g. an Enabled
+     * switch the user may still flip) instead of reading as text.
+     */
+    editable?: boolean;
+    /**
+     * As a collection sub-field: this row's control renders disabled when it returns true (the
+     * value is still collected) — e.g. a switch that must stay on for one row.
+     */
+    disabledWhen?: (row: Record<string, any>) => boolean;
+    /**
+     * As a 'boolean' collection sub-field: while it is off, its row reads as OFF
+     * (`aaxis-rfm__collection-row--off`, muted) — e.g. an Enabled switch.
+     */
+    dimsRow?: boolean;
+    /**
      * For a top-level 'collection': the collection takes the form's remaining height and only its
      * ROWS scroll (sticky header) — the fields above it, its title and its add-row button stay in
      * view. Without it the whole form body scrolls.
@@ -94,6 +128,12 @@ export interface FormField {
     tabGroup?: string;
     /** Label of this field's tab button (defaults to `label`). */
     tabLabel?: string;
+}
+
+/** What a collection's {@see FormField.reload} may resolve: the rows and a line to show beside its button. */
+export interface ReloadResult {
+    rows: Array<Record<string, any>>;
+    message?: string;
 }
 
 /** Outcome of a {@see RecordFormOptions.testAction} run. */
@@ -112,13 +152,23 @@ export interface TestOutcome {
 export interface FieldChangeApi {
     /** Current values of all top-level fields (collections collected as arrays of row objects). */
     values(): Record<string, any>;
-    /** Replaces the form's field schema and re-renders the body in place, preserving entered values. */
-    rebuildFields(fields: FormField[]): void;
+    /**
+     * Replaces the form's field schema and re-renders the body in place, preserving entered
+     * values — `values` replaces some of them (e.g. a collection's rows) on the way.
+     */
+    rebuildFields(fields: FormField[], values?: Record<string, any>): void;
     /**
      * For a change that originated inside a collection row: sets another control's value in the
      * SAME row (e.g. auto-fill a sibling). No-op for top-level changes.
      */
     setRowValue(key: string, value: any): void;
+    /**
+     * Covers the form with a spinner and `message` while the change waits for the server (Submit
+     * is blocked meanwhile, Cancel still closes); null takes it away.
+     */
+    busy(message: string | null): void;
+    /** Shows a message in the form's error box (above the buttons), as a failed submit does. */
+    showError(message: string): void;
 }
 
 export interface FieldChangeContext {
@@ -175,6 +225,7 @@ export default class RecordFormModal {
     private $body: any = null;
     private $testResult: any = null;
     private saving = false;
+    private $busy: any = null;
     private testing = false;
     private selects: any[] = [];
     /** Set while the widget changes a control's value programmatically, to mute onFieldChange. */
@@ -199,6 +250,11 @@ export default class RecordFormModal {
         this.$modal.on('click', '[data-role="cancel"]', () => this.close());
         this.$modal.on('click', '[data-role="add-row"]', (e: any) => this.onAddRow(e));
         this.$modal.on('click', '[data-role="remove-row"]', (e: any) => this.onRemoveRow(e));
+        this.$modal.on('click', '[data-role="reload-rows"]', (e: any) => this.onReloadRows(e));
+        this.$modal.on('change', '[data-dims-row]', (e: any) => {
+            $(e.currentTarget).closest('.aaxis-rfm__collection-row')
+                .toggleClass('aaxis-rfm__collection-row--off', !$(e.currentTarget).is(':checked'));
+        });
         this.$modal.on('click', '[data-role="password-toggle"]', (e: any) => this.onTogglePassword(e));
         this.$modal.on('click', '[data-role="tab"]', (e: any) => this.onTabClick(e));
         this.$modal.on('click', '[data-role="test"]', (e: any) => this.onTest(e));
@@ -254,11 +310,45 @@ export default class RecordFormModal {
         });
     }
 
+    /** Shows `message` in the error box above the buttons; an empty one clears the box. */
     showError(message: string): void {
         if (!this.$alert) {
             return;
         }
+        if (!message) {
+            this.clearError();
+            return;
+        }
         this.$alert.text(message).removeAttr('hidden');
+    }
+
+    /**
+     * Covers the form with a spinner and `message` (default "Loading…") while something it needs
+     * is on its way — e.g. a combo's options; null takes it away. Submit is blocked meanwhile;
+     * Cancel / ✕ / Escape still close the form.
+     */
+    busy(message: string | null): void {
+        if (!this.$modal || !this.$busy) {
+            return;
+        }
+        const on = message !== null;
+        this.$busy.toggleClass('is-active', on).attr('aria-hidden', on ? 'false' : 'true');
+        this.$busy.find('[data-role="busy-text"]').text(on ? (message || __('aaxis.common.grid.loading')) : '');
+        this.$modal.find('[data-role="form"]').attr('aria-busy', on ? 'true' : 'false');
+        this.$modal.find('[data-role="submit"]').prop('disabled', on || this.saving);
+    }
+
+    /** Whether {@see busy} currently covers the form. */
+    isBusy(): boolean {
+        return !!this.$modal && !!this.$busy && this.$busy.hasClass('is-active');
+    }
+
+    /**
+     * Replaces the field schema and re-renders the body, keeping what was entered — `values`
+     * replaces some of it (e.g. once the options a form waited for have arrived). No-op once closed.
+     */
+    rebuild(fields: FormField[], values?: Record<string, any>): void {
+        this.rebuildFields(fields, values);
     }
 
     private clearError(): void {
@@ -294,9 +384,6 @@ export default class RecordFormModal {
 
         const $form = $('<form/>', {'class': 'aaxis-rfm__form', 'data-role': 'form'});
 
-        this.$alert = $('<div/>', {'class': 'aaxis-rfm__alert', role: 'alert', hidden: 'hidden'});
-        $form.append(this.$alert);
-
         this.$body = $('<div/>', {'class': 'aaxis-rfm__body'});
         this.renderBody();
         $form.append(this.$body);
@@ -305,6 +392,18 @@ export default class RecordFormModal {
             this.$testResult = $('<div/>', {'class': 'aaxis-rfm__test-result', hidden: 'hidden'});
             $form.append(this.$testResult);
         }
+
+        // The error box sits right above the buttons — where the eye is after pressing Submit (at
+        // the top of a long form it went unnoticed).
+        this.$alert = $('<div/>', {'class': 'aaxis-rfm__alert', role: 'alert', hidden: 'hidden'});
+        $form.append(this.$alert);
+
+        // busy(): a veil over the form (the buttons stay above it, so Cancel keeps working).
+        this.$busy = $('<div/>', {'class': 'aaxis-rfm__busy', 'data-role': 'busy', 'aria-hidden': 'true'}).append(
+            $('<span/>', {'class': 'fa fa-spinner fa-spin aaxis-rfm__busy-spinner', 'aria-hidden': 'true'}),
+            $('<span/>', {'class': 'aaxis-rfm__busy-text', 'data-role': 'busy-text', 'aria-live': 'polite'})
+        );
+        $form.append(this.$busy);
 
         const $actions = $('<div/>', {'class': 'aaxis-rfm__actions'});
         if (this.opts.testAction) {
@@ -465,8 +564,10 @@ export default class RecordFormModal {
             collectionKey,
             api: {
                 values: () => this.collectValues(),
-                rebuildFields: (fields: FormField[]) => this.rebuildFields(fields),
-                setRowValue: (k: string, v: any) => this.setRowValue($row, k, v)
+                rebuildFields: (fields: FormField[], values?: Record<string, any>) => this.rebuildFields(fields, values),
+                setRowValue: (k: string, v: any) => this.setRowValue($row, k, v),
+                busy: (message: string | null) => this.busy(message),
+                showError: (message: string) => this.showError(message)
             }
         });
     }
@@ -492,9 +593,12 @@ export default class RecordFormModal {
     }
 
     /** Replaces the field schema and re-renders the body, preserving the values entered so far. */
-    private rebuildFields(fields: FormField[]): void {
+    private rebuildFields(fields: FormField[], values?: Record<string, any>): void {
+        if (!this.$modal) {
+            return; // closed while its data was on the way
+        }
         this.removePickerLists(); // their pickers are about to be re-rendered
-        this.opts.values = this.collectValues();
+        this.opts.values = {...this.collectValues(), ...(values || {})};
         this.opts.fields = fields;
         this.disposeSelects();
         this.renderBody();
@@ -871,9 +975,13 @@ export default class RecordFormModal {
     private buildCollection(field: FormField, rows: any[]): any {
         const $section = $('<div/>', {'class': 'aaxis-rfm__collection', 'data-collection': field.key});
         $section.toggleClass('aaxis-rfm__collection--fill', RecordFormModal.fills(field));
+        $section.toggleClass('aaxis-rfm__collection--readonly', !!field.readonly);
         // Inside a tab the tab button already names the collection — skip the duplicate title.
         if (!field.tabGroup) {
             $section.append($('<h3/>', {'class': 'aaxis-rfm__collection-title', text: field.label}));
+        }
+        if (field.hint) {
+            $section.append($('<span/>', {'class': 'aaxis-rfm__hint aaxis-rfm__collection-hint', text: field.hint}));
         }
 
         const $table = $('<table/>', {'class': 'aaxis-rfm__collection-table'});
@@ -900,13 +1008,28 @@ export default class RecordFormModal {
         // The table's own box: the part that scrolls when the collection fills the form.
         $section.append($('<div/>', {'class': 'aaxis-rfm__collection-scroll', 'data-role': 'collection-scroll'}).append($table));
 
-        $section.append($('<button/>', {
-            type: 'button', 'class': 'btn btn-sm aaxis-rfm__add-row', 'data-role': 'add-row',
-            'data-collection': field.key
-        }).append(
-            $('<span/>', {'class': 'fa fa-plus', 'aria-hidden': 'true'}),
-            $('<span/>', {text: ' ' + (field.addLabel || __('aaxis.common.grid.add_row'))})
-        ));
+        const $tools = $('<div/>', {'class': 'aaxis-rfm__collection-tools'});
+        if (!field.readonly) {
+            $tools.append($('<button/>', {
+                type: 'button', 'class': 'btn btn-sm aaxis-rfm__add-row', 'data-role': 'add-row',
+                'data-collection': field.key
+            }).append(
+                $('<span/>', {'class': 'fa fa-plus', 'aria-hidden': 'true'}),
+                $('<span/>', {text: ' ' + (field.addLabel || __('aaxis.common.grid.add_row'))})
+            ));
+        }
+        if (field.reload) {
+            $tools.append($('<button/>', {
+                type: 'button', 'class': 'btn btn-sm aaxis-rfm__reload-rows', 'data-role': 'reload-rows',
+                'data-collection': field.key
+            }).append(
+                $('<span/>', {'class': 'fa fa-refresh', 'aria-hidden': 'true'}),
+                $('<span/>', {text: ' ' + field.reload.label})
+            ), $('<span/>', {'class': 'aaxis-rfm__reload-status', 'data-role': 'reload-status', 'aria-live': 'polite'}));
+        }
+        if ($tools.children().length) {
+            $section.append($tools);
+        }
 
         // Stash the schema on the element for add-row handling.
         ($section.get(0) as any).__field = field;
@@ -915,12 +1038,27 @@ export default class RecordFormModal {
 
     private buildCollectionRow(field: FormField, row: any): any {
         const $tr = $('<tr/>', {'class': 'aaxis-rfm__collection-row'});
+        const extra = field.rowClass ? field.rowClass(row || {}) : null;
+        if (extra) {
+            $tr.addClass(extra);
+        }
         (field.fields || []).forEach(sub => {
             const $cell = $('<td/>');
             if (sub.type === 'boolean') {
                 $cell.addClass('aaxis-rfm__collection-col--center');
             }
-            $cell.append(this.buildControl(sub, row ? row[sub.key] : undefined));
+            const value = row ? row[sub.key] : undefined;
+            if (field.readonly && !sub.editable) {
+                $cell.append(this.buildReadonlyCell(sub, value));
+            } else {
+                const locked = !!sub.disabledWhen && sub.disabledWhen(row || {});
+                const $control = this.buildControl(locked ? {...sub, disabled: true} : sub, value);
+                if (sub.dimsRow && sub.type === 'boolean') {
+                    $control.find(':checkbox[data-field]').attr('data-dims-row', '1');
+                    $tr.toggleClass('aaxis-rfm__collection-row--off', !value);
+                }
+                $cell.append($control);
+            }
             $tr.append($cell);
         });
         $tr.append($('<td/>', {'class': 'aaxis-rfm__collection-actions'}).append(
@@ -931,6 +1069,64 @@ export default class RecordFormModal {
             }).append($('<span/>', {'class': 'fa fa-trash-o', 'aria-hidden': 'true'}))
         ));
         return $tr;
+    }
+
+    /**
+     * A cell of a `readonly` collection: the value as text, and a hidden carrier holding it for
+     * {@see collectCollection} (a checkbox for a switch, so reading it stays the same).
+     */
+    private buildReadonlyCell(sub: FormField, value: any): any {
+        const $cell = $('<span/>', {'class': 'aaxis-rfm__readonly'});
+        if (sub.type === 'boolean') {
+            const on = value === true || value === 'true' || value === 1 || value === '1';
+            const $carrier = $('<input/>', {type: 'checkbox', 'data-field': sub.key, hidden: 'hidden', tabindex: -1});
+            $carrier.prop('checked', on);
+            return $cell.append($carrier, on
+                ? $('<span/>', {'class': 'fa fa-check aaxis-rfm__readonly-check', title: sub.label, 'aria-label': sub.label})
+                : $('<span/>', {'class': 'aaxis-rfm__readonly-off', text: '—', 'aria-hidden': 'true'}));
+        }
+        const raw = value === null || value === undefined ? '' : String(value);
+        const option = sub.type === 'select' ? (sub.options || []).find(o => o.value === raw) : undefined;
+        const text = option ? option.label : raw;
+        return $cell.attr('title', text).append(
+            $('<input/>', {type: 'hidden', 'data-field': sub.key}).val(raw),
+            $('<span/>', {'class': 'aaxis-rfm__readonly-text', text})
+        );
+    }
+
+    /** A collection's reload button: its `load` gives the rows to show instead of the current ones. */
+    private onReloadRows(event: any): void {
+        event.preventDefault();
+        const $button = $(event.currentTarget);
+        const $section = $button.closest('.aaxis-rfm__collection');
+        const field: FormField = ($section.get(0) as any).__field;
+        if (!field?.reload || $button.prop('disabled')) {
+            return;
+        }
+        const $icon = $button.find('.fa');
+        const $status = $section.find('[data-role="reload-status"]').text('').removeClass('is-error');
+        $button.prop('disabled', true).attr('aria-busy', 'true');
+        $icon.addClass('fa-spin');
+        Promise.resolve()
+            .then(() => field.reload!.load(this.collectCollection(field)))
+            .then(result => {
+                if (!this.$modal || !$section.get(0).isConnected) {
+                    return;
+                }
+                const rows = Array.isArray(result) ? result : (result?.rows || []);
+                const $tbody = $section.find('[data-role="collection-rows"]').empty();
+                rows.forEach(row => $tbody.append(this.buildCollectionRow(field, row)));
+                this.enhanceSelects($tbody);
+                $status.text(Array.isArray(result) ? '' : (result?.message || ''));
+            })
+            .catch((error: any) => {
+                // The rows stay as they were; the reason shows beside the button.
+                $status.text(error?.message || '').addClass('is-error');
+            })
+            .finally(() => {
+                $button.prop('disabled', false).removeAttr('aria-busy');
+                $icon.removeClass('fa-spin');
+            });
     }
 
     private onAddRow(event: any): void {
@@ -1027,7 +1223,7 @@ export default class RecordFormModal {
 
     private onSubmit(event: any): void {
         event.preventDefault();
-        if (this.saving) {
+        if (this.saving || this.isBusy()) {
             return;
         }
         this.clearError();

@@ -232,3 +232,203 @@ describe('RecordFormModal collections', () => {
         expect(values.other.map((r: any) => r.name)).toEqual(['B', 'C']);
     });
 });
+
+describe('RecordFormModal read-only collections and reload', () => {
+    const rows = [
+        {name: 'sku', qty: 2, on: true, kind: 'b'},
+        {name: 'price', qty: null, on: false, kind: 'x'}
+    ];
+
+    it('shows readonly rows as text — option labels, a check mark — with no add-row button', () => {
+        open([items({readonly: true})], {items: rows});
+
+        expect($('[data-role="add-row"]')).toHaveLength(0);
+        expect($('.aaxis-rfm__collection-tools')).toHaveLength(0);
+        const $first = rowsInDom().eq(0);
+        expect($first.find('.aaxis-rfm__readonly-text').map((_i, el) => $(el).text()).get()).toEqual(['sku', '2', 'B']);
+        expect($first.find('.aaxis-rfm__readonly-check')).toHaveLength(1);
+        expect(rowsInDom().eq(1).find('.aaxis-rfm__readonly-off')).toHaveLength(1);
+        // An option the field does not know shows its raw value.
+        expect(rowsInDom().eq(1).find('.aaxis-rfm__readonly-text').last().text()).toBe('x');
+        expect($first.find('input:not([hidden]):not([type="hidden"]), select')).toHaveLength(0);
+        expect($first.find('[data-role="remove-row"]')).toHaveLength(1);
+    });
+
+    it('still submits the readonly values, minus the rows removed', async () => {
+        open([items({readonly: true})], {items: rows});
+
+        rowsInDom().eq(1).find('[data-role="remove-row"]').trigger('click');
+
+        // A number cell still submits a number.
+        expect(await submitted()).toEqual({items: [{name: 'sku', qty: 2, on: true, kind: 'b'}]});
+    });
+
+    it('reloads the rows through `load`, which gets the current ones, and spins meanwhile', async () => {
+        let release: (value: any[]) => void = () => undefined;
+        const load = vi.fn(() => new Promise<any[]>(resolve => {
+            release = resolve;
+        }));
+        open([items({readonly: true, reload: {label: 'Refresh', load}})], {items: rows});
+        const $reload = $('[data-role="reload-rows"]');
+        expect($reload.text().trim()).toBe('Refresh');
+
+        $reload.trigger('click');
+        await Promise.resolve();
+        expect(load).toHaveBeenCalledWith([
+            {name: 'sku', qty: 2, on: true, kind: 'b'},
+            {name: 'price', qty: null, on: false, kind: 'x'}
+        ]);
+        expect($reload.prop('disabled')).toBe(true);
+        expect($reload.find('.fa').hasClass('fa-spin')).toBe(true);
+        $reload.trigger('click');
+        expect(load).toHaveBeenCalledTimes(1);
+
+        release([{name: 'cost', qty: 1, on: false, kind: 'a'}]);
+        await flush();
+
+        expect(rowsInDom()).toHaveLength(1);
+        expect(rowsInDom().find('.aaxis-rfm__readonly-text').first().text()).toBe('cost');
+        expect($reload.prop('disabled')).toBe(false);
+        expect($reload.find('.fa').hasClass('fa-spin')).toBe(false);
+    });
+
+    it('marks a readonly collection (its cells tint as read-only) and shows a hint under the title', () => {
+        open([items({readonly: true, hint: 'Mirrors the source entity.'})], {items: rows});
+
+        expect($('[data-collection="items"]').hasClass('aaxis-rfm__collection--readonly')).toBe(true);
+        expect($('.aaxis-rfm__collection-title + .aaxis-rfm__collection-hint').text()).toBe('Mirrors the source entity.');
+
+        $('.aaxis-rfm').remove();
+        open([items()], {items: rows});
+        expect($('[data-collection="items"]').hasClass('aaxis-rfm__collection--readonly')).toBe(false);
+        expect($('.aaxis-rfm__collection-hint')).toHaveLength(0);
+    });
+
+    it('keeps the rows when the reload fails, and offers reload beside add-row on an editable collection', async () => {
+        open([items({reload: {label: 'Refresh', load: () => Promise.reject(new Error('offline'))}})], {items: rows});
+        expect($('.aaxis-rfm__collection-tools [data-role="add-row"] + [data-role="reload-rows"]')).toHaveLength(1);
+
+        $('[data-role="reload-rows"]').trigger('click');
+        await flush();
+
+        expect(rowsInDom()).toHaveLength(2);
+        expect($('[data-role="reload-rows"]').prop('disabled')).toBe(false);
+    });
+
+    it('gives rows the class rowClass picks from their values', () => {
+        open([items({rowClass: row => (row.name === 'sku' ? 'aaxis-rfm__collection-row--new' : null)})], {items: rows});
+
+        expect(rowsInDom().eq(0).hasClass('aaxis-rfm__collection-row--new')).toBe(true);
+        expect(rowsInDom().eq(1).hasClass('aaxis-rfm__collection-row--new')).toBe(false);
+        $('[data-role="add-row"]').trigger('click');
+        expect(rowsInDom().eq(2).hasClass('aaxis-rfm__collection-row--new')).toBe(false);
+    });
+
+    it('shows the message a reload resolves with beside its button, and an error\'s reason', async () => {
+        let answer: any = {rows: [{name: 'new', on: false}], message: '1 new attribute found.'};
+        const load = vi.fn(() => (answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)));
+        open([items({readonly: true, reload: {label: 'Refresh', load}})], {items: rows});
+        const $status = $('[data-role="reload-status"]');
+        expect($status.attr('aria-live')).toBe('polite');
+
+        $('[data-role="reload-rows"]').trigger('click');
+        await flush();
+        expect(rowsInDom()).toHaveLength(1);
+        expect($status.text()).toBe('1 new attribute found.');
+        expect($status.hasClass('is-error')).toBe(false);
+
+        answer = new Error('Could not read it.');
+        $('[data-role="reload-rows"]').trigger('click');
+        await flush();
+        expect(rowsInDom()).toHaveLength(1);
+        expect($status.text()).toBe('Could not read it.');
+        expect($status.hasClass('is-error')).toBe(true);
+
+        answer = [{name: 'plain'}];
+        $('[data-role="reload-rows"]').trigger('click');
+        await flush();
+        expect($status.text()).toBe('');
+        expect($status.hasClass('is-error')).toBe(false);
+    });
+
+    it('lets rebuildFields replace values on the way', async () => {
+        onSubmit = vi.fn();
+        openForm({
+            fields: [{key: 'kind', label: 'Kind', type: 'text'}, items()],
+            values: {kind: 'k', items: rows},
+            onFieldChange: ctx => ctx.api.rebuildFields([{key: 'kind', label: 'Kind', type: 'text'}, items({readonly: true})], {items: [{name: 'only'}]}),
+            onSubmit
+        });
+
+        $('.aaxis-rfm__field [data-field="kind"]').val('changed').trigger('change');
+
+        expect(rowsInDom()).toHaveLength(1);
+        expect(rowsInDom().find('.aaxis-rfm__readonly-text').first().text()).toBe('only');
+        expect((await submitted()).kind).toBe('changed');
+    });
+});
+
+describe('RecordFormModal collection columns: editable, disabledWhen, dimsRow', () => {
+    const withSwitch = (extra: Partial<FormField> = {}): FormField => items({
+        readonly: true,
+        fields: [
+            {key: 'name', label: 'Name', type: 'text'},
+            {key: 'on', label: 'On', type: 'boolean', editable: true, dimsRow: true, ...extra}
+        ]
+    });
+    const rows = [{name: 'id', on: true}, {name: 'owner', on: false}];
+    const switchOf = (index: number): any => rowsInDom().eq(index).find(':checkbox[data-field="on"]');
+
+    it('keeps an editable column a real control in a readonly collection', async () => {
+        open([withSwitch()], {items: rows});
+
+        expect(rowsInDom().eq(0).find('.aaxis-rfm__readonly-text').text()).toBe('id');
+        expect(rowsInDom().eq(0).find('.aaxis-rfm__switch')).toHaveLength(1);
+        expect(switchOf(0).is('[hidden]')).toBe(false);
+        expect(switchOf(1).prop('checked')).toBe(false);
+
+        switchOf(1).prop('checked', true).trigger('change');
+
+        expect(await submitted()).toEqual({items: [{name: 'id', on: true}, {name: 'owner', on: true}]});
+    });
+
+    it('dims a row while its switch is off, and follows the switch', () => {
+        open([withSwitch()], {items: rows});
+
+        expect(rowsInDom().eq(0).hasClass('aaxis-rfm__collection-row--off')).toBe(false);
+        expect(rowsInDom().eq(1).hasClass('aaxis-rfm__collection-row--off')).toBe(true);
+
+        switchOf(0).prop('checked', false).trigger('change');
+        switchOf(1).prop('checked', true).trigger('change');
+
+        expect(rowsInDom().eq(0).hasClass('aaxis-rfm__collection-row--off')).toBe(true);
+        expect(rowsInDom().eq(1).hasClass('aaxis-rfm__collection-row--off')).toBe(false);
+    });
+
+    it('locks the control of the rows disabledWhen picks, still collecting it', async () => {
+        open([withSwitch({disabledWhen: row => row.name === 'id'})], {items: rows});
+
+        expect(switchOf(0).prop('disabled')).toBe(true);
+        expect(switchOf(1).prop('disabled')).toBe(false);
+        expect((await submitted()).items[0]).toEqual({name: 'id', on: true});
+    });
+
+    it('leaves rows alone without dimsRow, and a non-editable column stays text', () => {
+        open([items({readonly: true})], {items: [{name: 'x', on: false}]});
+
+        expect(rowsInDom().eq(0).hasClass('aaxis-rfm__collection-row--off')).toBe(false);
+        expect(rowsInDom().eq(0).find('[data-dims-row]')).toHaveLength(0);
+        expect(rowsInDom().eq(0).find('.aaxis-rfm__switch')).toHaveLength(0);
+    });
+
+    it('applies disabledWhen and dimsRow on an editable collection too', () => {
+        open([items({fields: [
+            {key: 'name', label: 'Name', type: 'text', disabledWhen: row => row.name === 'id'},
+            {key: 'on', label: 'On', type: 'boolean', dimsRow: true}
+        ]})], {items: rows});
+
+        expect(rowsInDom().eq(0).find('[data-field="name"]').prop('disabled')).toBe(true);
+        expect(rowsInDom().eq(1).find('[data-field="name"]').prop('disabled')).toBe(false);
+        expect(rowsInDom().eq(1).hasClass('aaxis-rfm__collection-row--off')).toBe(true);
+    });
+});
